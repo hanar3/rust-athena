@@ -38,7 +38,6 @@ struct MapState {
     players: HashMap<u32, Player>,
     // Each sorted pair represents mutual visibility.
     visible: HashSet<(u32, u32)>,
-    warp_account: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +51,7 @@ struct Player {
     appearance: wire::PlayerAppearance,
     output: Option<PacketSender>,
     load: LoadState,
+    is_gm: bool,
     tile: Tile,
     direction: u8,
     head_direction: u16,
@@ -160,15 +160,11 @@ impl MapState {
 }
 
 impl MapSessions {
-    pub fn start(
-        started: Instant,
-        terrain: Option<Terrain>,
-        warp_account: Option<u32>,
-    ) -> io::Result<Self> {
+    pub fn start(started: Instant, terrain: Option<Terrain>) -> io::Result<Self> {
         let (commands, receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
         thread::Builder::new()
             .name("map-loop".into())
-            .spawn(move || run(receiver, started, terrain, warp_account))?;
+            .spawn(move || run(receiver, started, terrain))?;
         Ok(Self { commands })
     }
 
@@ -177,6 +173,7 @@ impl MapSessions {
         appearance: wire::PlayerAppearance,
         spawn: Tile,
         direction: u8,
+        is_gm: bool,
         output: PacketSender,
     ) -> io::Result<Option<Session<'_>>> {
         let account = appearance.account;
@@ -184,6 +181,7 @@ impl MapSessions {
             appearance,
             output: Some(output),
             load: LoadState::Entering,
+            is_gm,
             tile: spawn,
             direction,
             head_direction: 0,
@@ -208,17 +206,9 @@ impl MapSessions {
     }
 }
 
-fn run(
-    commands: Receiver<Command>,
-    started: Instant,
-    terrain: Option<Terrain>,
-    warp_account: Option<u32>,
-) {
+fn run(commands: Receiver<Command>, started: Instant, terrain: Option<Terrain>) {
     let tick = |now: Instant| now.duration_since(started).as_millis() as u32;
-    let mut state = MapState {
-        warp_account,
-        ..MapState::default()
-    };
+    let mut state = MapState::default();
     let mut next_tick = Instant::now() + TICK_INTERVAL;
     loop {
         let now = Instant::now();
@@ -493,8 +483,9 @@ impl MapState {
         terrain: Option<&Terrain>,
         tick: u32,
     ) -> Result<(), &'static [u8]> {
-        if self.warp_account != Some(account) {
-            return Err(b"Warp is restricted to the configured operator account.");
+        let player = self.players.get_mut(&account).unwrap();
+        if !player.is_gm {
+            return Err(b"Warp is restricted to GM characters.");
         }
         let target = warp_destination(args).ok_or(b"Usage: @warp prontera <x> <y>".as_slice())?;
         if !terrain.is_some_and(|terrain| terrain.walkable(target)) {
@@ -503,7 +494,6 @@ impl MapState {
 
         let packet =
             wire::map_move(START_MAP.as_bytes(), target).expect("start map fits in wire field");
-        let player = self.players.get_mut(&account).unwrap();
         player.load = LoadState::Reloading;
         player.steps.clear();
         player.tile = target;
@@ -561,6 +551,7 @@ mod tests {
             },
             output: Some(sender),
             load: LoadState::Entering,
+            is_gm: false,
             tile,
             direction: 4,
             head_direction: 0,
@@ -594,12 +585,10 @@ mod tests {
         cache.extend((compressed.len() as u32).to_le_bytes());
         cache.extend(compressed);
         let terrain = Terrain::from_cache(&cache, "prontera").unwrap();
-        let mut map = MapState {
-            warp_account: Some(7),
-            ..MapState::default()
-        };
+        let mut map = MapState::default();
         let now = Instant::now();
         let mover = open(&mut map, 7, (1, 1));
+        map.players.get_mut(&7).unwrap().is_gm = true;
         let watcher = open(&mut map, 8, (2, 1));
         assert!(map.loaded(7, now, 0));
         assert!(map.loaded(8, now, 0));
@@ -825,7 +814,7 @@ mod tests {
 
     #[test]
     fn duplicate_account_cannot_displace_an_existing_actor() {
-        let map = MapSessions::start(Instant::now(), None, None).unwrap();
+        let map = MapSessions::start(Instant::now(), None).unwrap();
         let admit = |character| {
             let (sender, receiver) = mpsc::sync_channel(8);
             let session = map
@@ -841,6 +830,7 @@ mod tests {
                     },
                     (1, 2),
                     4,
+                    false,
                     sender,
                 )
                 .unwrap();

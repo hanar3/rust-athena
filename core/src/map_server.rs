@@ -37,13 +37,8 @@ pub fn serve(db: Database, bind: SocketAddrV4) -> Result<()> {
     } else {
         println!("Movement disabled. Set ATHENA_MAP_CACHE to enable it.");
     }
-    let warp_account = match env::var("ATHENA_WARP_ACCOUNT_ID") {
-        Ok(value) => Some(value.parse::<std::num::NonZeroU32>()?.get()),
-        Err(env::VarError::NotPresent) => None,
-        Err(error) => return Err(error.into()),
-    };
     let started = Instant::now();
-    let sessions = MapSessions::start(started, terrain, warp_account)?;
+    let sessions = MapSessions::start(started, terrain)?;
     listener::serve(bind, Duration::from_secs(10), move |stream| {
         handle(&db, stream, started, &sessions)
     })
@@ -83,7 +78,13 @@ fn handle(
         sex: character.sex,
     };
     let (output, packets) = mpsc::sync_channel::<Vec<u8>>(128);
-    let Some(session) = sessions.admit(appearance, (SPAWN_X, SPAWN_Y), SPAWN_DIRECTION, output)?
+    let Some(session) = sessions.admit(
+        appearance,
+        (SPAWN_X, SPAWN_Y),
+        SPAWN_DIRECTION,
+        character.is_gm,
+        output,
+    )?
     else {
         stream.write_all(&wire::map_entry_refused())?;
         return listener::drain(stream);
