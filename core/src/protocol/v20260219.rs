@@ -595,6 +595,24 @@ pub fn read_map_request(reader: &mut impl Read) -> io::Result<MapRequest> {
 }
 
 #[derive(DekuWrite)]
+#[deku(endian = "little")]
+struct MapMove {
+    opcode: u16,
+    map: [u8; 16],
+    x: u16,
+    y: u16,
+}
+
+pub fn map_move(map: &[u8], (x, y): (u16, u16)) -> io::Result<[u8; 22]> {
+    Ok(encode_fixed(&MapMove {
+        opcode: 0x0091,
+        map: padded_field(map, "map name")?,
+        x,
+        y,
+    }))
+}
+
+#[derive(DekuWrite)]
 struct NearbyChatHeader {
     header: VariableHeader,
     #[deku(endian = "little")]
@@ -913,6 +931,14 @@ pub const MAP_PONG: [u8; 2] = 0x0b1du16.to_le_bytes();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_move_encodes_the_extended_map_name_and_destination() {
+        assert_eq!(
+            map_move(b"prontera.gat", (0x0123, 0x0234)).unwrap(),
+            *b"\x91\0prontera.gat\0\0\0\0\x23\x01\x34\x02"
+        );
+    }
 
     #[test]
     fn nearby_chat_framing_preserves_text_bytes_and_following_packets() {

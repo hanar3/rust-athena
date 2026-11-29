@@ -78,7 +78,13 @@ fn handle(
         sex: character.sex,
     };
     let (output, packets) = mpsc::sync_channel::<Vec<u8>>(128);
-    let Some(session) = sessions.admit(appearance, (SPAWN_X, SPAWN_Y), SPAWN_DIRECTION, output)?
+    let Some(session) = sessions.admit(
+        appearance,
+        (SPAWN_X, SPAWN_Y),
+        SPAWN_DIRECTION,
+        character.is_gm,
+        output,
+    )?
     else {
         stream.write_all(&wire::map_entry_refused())?;
         return listener::drain(stream);
@@ -178,7 +184,7 @@ fn run_session(
         stream.set_read_timeout(Some(timeout))?;
         match wire::read_map_request(stream)? {
             wire::MapRequest::Loaded => {
-                if session.loaded()? {
+                if session.loaded()? && !loaded {
                     loaded = true;
                     println!(
                         "Character {} loaded {} at ({}, {})",

@@ -17,7 +17,7 @@ docker compose up -d db
 export DATABASE_URL='mysql://ragnarok:ragnarok@127.0.0.1:3306/ragnarok'
 ```
 
-On a fresh database, apply the migrations in this order after MariaDB finishes initializing. If the original `users` migration is already applied, start with the second migration. It requires unique usernames under the database collation. Review existing duplicates before running it. Old password values must already be bcrypt hashes to work with the login server. For an existing database, apply only the migrations you have yet to run. Apply the map return credentials migration before starting the updated character and map processes.
+On a fresh database, apply the migrations in this order after MariaDB finishes initializing. If the original `users` migration is already applied, start with the second migration. It requires unique usernames under the database collation. Review existing duplicates before running it. Old password values must already be bcrypt hashes to work with the login server. For an existing database, apply only the migrations you have yet to run. Apply the map return credentials and character GM migrations before starting the updated character and map processes.
 
 ```sh
 docker compose exec -T db mariadb -uragnarok -pragnarok ragnarok \
@@ -30,6 +30,8 @@ docker compose exec -T db mariadb -uragnarok -pragnarok ragnarok \
   < db/migrations/2026-11-23-000002_character_positions/up.sql
 docker compose exec -T db mariadb -uragnarok -pragnarok ragnarok \
   < db/migrations/2026-11-27-000000_map_return_credentials/up.sql
+docker compose exec -T db mariadb -uragnarok -pragnarok ragnarok \
+  < db/migrations/2026-11-29-000000_character_gm/up.sql
 cargo build --locked
 ```
 
@@ -60,6 +62,8 @@ Build the current binary and start the map process with an rAthena renewal map c
 ```sh
 ATHENA_MAP_CACHE=/path/to/rathena/db/re/map_cache.dat target/debug/rust-athena map
 ```
+
+To enable same-map warp, set the flag for the intended character in MariaDB with `UPDATE characters SET is_gm = TRUE WHERE name = 'YourGmCharacter';`. Re-enter the map to pick up permission changes. In Rodecomp, send `@warp prontera 161 191` in ordinary chat. The command requires a loaded terrain cache and a walkable destination.
 
 When the server logs `Loaded walkability for prontera.gat`, connect and select a character. Click a nearby open tile, let the character arrive, and click again. Each accepted move logs its start and destination. Movement is limited to a route of up to 14 tiles. Walls, out-of-bounds destinations, and clicks while a walk is active are ignored. After disconnecting, reconnect to resume at the last tile reached in Prontera. Characters without a usable saved position start at (156, 191).
 

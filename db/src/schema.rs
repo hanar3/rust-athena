@@ -21,5 +21,6 @@ table! {
         map_name -> Varchar,
         last_x -> Nullable<Unsigned<SmallInt>>,
         last_y -> Nullable<Unsigned<SmallInt>>,
+        is_gm -> Bool,
     }
 }

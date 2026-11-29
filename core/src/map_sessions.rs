@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::map_server::START_MAP;
 use crate::protocol::v20260219 as wire;
 use crate::terrain::{Terrain, Tile, WALK_MILLIS};
 
@@ -39,10 +40,18 @@ struct MapState {
     visible: HashSet<(u32, u32)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadState {
+    Entering,
+    Loaded,
+    Reloading,
+}
+
 struct Player {
     appearance: wire::PlayerAppearance,
     output: Option<PacketSender>,
-    loaded: bool,
+    load: LoadState,
+    is_gm: bool,
     tile: Tile,
     direction: u8,
     head_direction: u16,
@@ -50,6 +59,10 @@ struct Player {
 }
 
 impl Player {
+    fn is_loaded(&self) -> bool {
+        self.load == LoadState::Loaded
+    }
+
     fn advance(&mut self, now: Instant) -> bool {
         let before = self.tile;
         while let Some(&(arrival, tile)) = self.steps.front() {
@@ -112,7 +125,7 @@ impl MapState {
         let active: Vec<_> = self
             .players
             .iter()
-            .filter(|(_, player)| player.loaded)
+            .filter(|(_, player)| player.is_loaded())
             .collect();
         let mut visible = HashSet::new();
         for (index, (&left_id, left)) in active.iter().copied().enumerate() {
@@ -160,13 +173,15 @@ impl MapSessions {
         appearance: wire::PlayerAppearance,
         spawn: Tile,
         direction: u8,
+        is_gm: bool,
         output: PacketSender,
     ) -> io::Result<Option<Session<'_>>> {
         let account = appearance.account;
         let player = Player {
             appearance,
             output: Some(output),
-            loaded: false,
+            load: LoadState::Entering,
+            is_gm,
             tile: spawn,
             direction,
             head_direction: 0,
@@ -240,7 +255,7 @@ fn run(commands: Receiver<Command>, started: Instant, terrain: Option<Terrain>) 
             }
             Command::NearbyChat(account, line) => {
                 state.advance(now, tick(now));
-                state.nearby_chat(account, &line);
+                state.nearby_chat(account, &line, terrain.as_ref(), tick(now));
             }
             Command::Reply(account, packet) => {
                 if let Some(player) = state.players.get_mut(&account) {
@@ -338,7 +353,7 @@ impl MapState {
 
     fn finish(&mut self, account: u32, now: Instant, tick: u32) -> Option<Tile> {
         let player = self.players.get_mut(&account)?;
-        if !std::mem::replace(&mut player.loaded, false) {
+        if std::mem::replace(&mut player.load, LoadState::Entering) == LoadState::Entering {
             return None;
         }
         player.advance(now);
@@ -354,7 +369,7 @@ impl MapState {
             return false;
         };
         player.send(wire::MAP_LOAD_CONFIRMED.to_vec());
-        if std::mem::replace(&mut player.loaded, true) {
+        if std::mem::replace(&mut player.load, LoadState::Loaded) == LoadState::Loaded {
             return false;
         }
         self.refresh_visibility(tick);
@@ -371,7 +386,7 @@ impl MapState {
     ) -> Option<Tile> {
         self.advance(now, tick);
         let player = self.players.get_mut(&account)?;
-        if !player.loaded || !player.steps.is_empty() {
+        if !player.is_loaded() || !player.steps.is_empty() {
             return None;
         }
         let source = player.tile;
@@ -399,7 +414,7 @@ impl MapState {
         let Some(player) = self.players.get_mut(&account) else {
             return;
         };
-        if !player.loaded || head > 2 || body > 7 {
+        if !player.is_loaded() || head > 2 || body > 7 {
             return;
         }
         player.head_direction = head;
@@ -412,7 +427,7 @@ impl MapState {
         if account != actor && !self.visible.contains(&pair) {
             return;
         }
-        let Some(target) = self.players.get(&actor).filter(|player| player.loaded) else {
+        let Some(target) = self.players.get(&actor).filter(|player| player.is_loaded()) else {
             return;
         };
         let packet = wire::actor_name_card(&target.appearance);
@@ -421,11 +436,11 @@ impl MapState {
         }
     }
 
-    fn nearby_chat(&mut self, account: u32, line: &[u8]) {
+    fn nearby_chat(&mut self, account: u32, line: &[u8], terrain: Option<&Terrain>, tick: u32) {
         let Some(speaker) = self
             .players
             .get_mut(&account)
-            .filter(|player| player.loaded)
+            .filter(|player| player.is_loaded())
         else {
             return;
         };
@@ -439,12 +454,61 @@ impl MapState {
         if message.is_empty() || message.contains(&0) {
             return;
         }
+        let message = match message {
+            [b'|', high, low, rest @ ..] if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() => {
+                rest
+            }
+            _ => message,
+        };
+        if let Some(args) = message
+            .strip_prefix(b"@warp")
+            .filter(|args| args.first().is_none_or(u8::is_ascii_whitespace))
+        {
+            if let Err(reason) = self.warp(account, args, terrain, tick) {
+                self.players
+                    .get_mut(&account)
+                    .unwrap()
+                    .send(wire::nearby_chat_echo(reason));
+            }
+            return;
+        }
         speaker.send(wire::nearby_chat_echo(line));
         self.send_to_observers(account, wire::nearby_chat(account, line));
     }
 
+    fn warp(
+        &mut self,
+        account: u32,
+        args: &[u8],
+        terrain: Option<&Terrain>,
+        tick: u32,
+    ) -> Result<(), &'static [u8]> {
+        let player = self.players.get_mut(&account).unwrap();
+        if !player.is_gm {
+            return Err(b"Warp is restricted to GM characters.");
+        }
+        let target = warp_destination(args).ok_or(b"Usage: @warp prontera <x> <y>".as_slice())?;
+        if !terrain.is_some_and(|terrain| terrain.walkable(target)) {
+            return Err(b"Warp destination is not walkable.");
+        }
+
+        let packet =
+            wire::map_move(START_MAP.as_bytes(), target).expect("start map fits in wire field");
+        player.load = LoadState::Reloading;
+        player.steps.clear();
+        player.tile = target;
+        self.refresh_visibility(tick);
+        self.players
+            .get_mut(&account)
+            .unwrap()
+            .send(packet.to_vec());
+        Ok(())
+    }
+
     fn send_to_observers(&mut self, account: u32, packet: Vec<u8>) {
-        let MapState { visible, players } = self;
+        let MapState {
+            visible, players, ..
+        } = self;
         for &(left, right) in visible.iter() {
             let viewer = if left == account {
                 right
@@ -456,6 +520,16 @@ impl MapState {
             players.get_mut(&viewer).unwrap().send(packet.clone());
         }
     }
+}
+
+fn warp_destination(args: &[u8]) -> Option<Tile> {
+    let mut words = std::str::from_utf8(args).ok()?.split_ascii_whitespace();
+    let map = words.next()?;
+    if map != START_MAP && Some(map) != START_MAP.strip_suffix(".gat") {
+        return None;
+    }
+    let target = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+    words.next().is_none().then_some(target)
 }
 
 #[cfg(test)]
@@ -476,7 +550,8 @@ mod tests {
                 sex: 1
             },
             output: Some(sender),
-            loaded: false,
+            load: LoadState::Entering,
+            is_gm: false,
             tile,
             direction: 4,
             head_direction: 0,
@@ -493,13 +568,66 @@ mod tests {
     }
 
     #[test]
+    fn warp_replaces_a_walk_and_saves_the_new_tile_during_reload() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let mut cells = [0; 32 * 4];
+        cells[32] = 1;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&cells).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut cache = Vec::new();
+        cache.extend(((28 + compressed.len()) as u32).to_le_bytes());
+        cache.extend([1, 0, 0, 0]);
+        cache.extend(b"prontera\0\0\0\0");
+        cache.extend([32, 0, 4, 0]);
+        cache.extend((compressed.len() as u32).to_le_bytes());
+        cache.extend(compressed);
+        let terrain = Terrain::from_cache(&cache, "prontera").unwrap();
+        let mut map = MapState::default();
+        let now = Instant::now();
+        let mover = open(&mut map, 7, (1, 1));
+        map.players.get_mut(&7).unwrap().is_gm = true;
+        let watcher = open(&mut map, 8, (2, 1));
+        assert!(map.loaded(7, now, 0));
+        assert!(map.loaded(8, now, 0));
+        for receiver in [&mover, &watcher] {
+            assert_eq!(receiver.try_recv().unwrap(), wire::MAP_LOAD_CONFIRMED);
+            receiver.try_recv().unwrap();
+        }
+        map.nearby_chat(8, b"Player8 : @warp prontera 20 1", Some(&terrain), 0);
+        assert_eq!(&watcher.try_recv().unwrap()[..2], &[0x8e, 0]);
+        assert!(mover.try_recv().is_err());
+
+        map.nearby_chat(7, b"Player7 : @warp prontera 0 1", Some(&terrain), 0);
+        assert_eq!(&mover.try_recv().unwrap()[..2], &[0x8e, 0]);
+        assert_eq!(map.players[&7].tile, (1, 1));
+        assert_eq!(map.begin_walk(7, &terrain, now, 0, (3, 1)), Some((1, 1)));
+        mover.try_recv().unwrap();
+        watcher.try_recv().unwrap();
+
+        map.nearby_chat(7, b"Player7 : |80@warp prontera 20 1", Some(&terrain), 0);
+        packet(&mover, 0x0080, 8, 2);
+        assert_eq!(
+            mover.try_recv().unwrap(),
+            wire::map_move(b"prontera.gat", (20, 1)).unwrap()
+        );
+        packet(&watcher, 0x0080, 7, 2);
+        assert!(!map.players[&7].is_loaded());
+        assert!(map.players[&7].steps.is_empty());
+        let later = now + Duration::from_secs(1);
+        assert_eq!(map.finish(7, later, 1000), Some((20, 1)));
+    }
+
+    #[test]
     fn nearby_chat_echoes_and_reaches_only_visible_loaded_peers() {
         let now = Instant::now();
         let mut map = MapState::default();
         let speaker = open(&mut map, 7, (156, 191));
         let nearby = open(&mut map, 8, (170, 191));
         let unloaded = open(&mut map, 9, (156, 191));
-        map.nearby_chat(7, b"Player7 : hello");
+        map.nearby_chat(7, b"Player7 : hello", None, 0);
         assert!(speaker.try_recv().is_err());
 
         assert!(map.loaded(7, now, 0));
@@ -514,13 +642,13 @@ mod tests {
             b"Player7 : ",
             b"Player7 : hidden\0tail",
         ] {
-            map.nearby_chat(7, invalid);
+            map.nearby_chat(7, invalid, None, 0);
         }
         assert!(speaker.try_recv().is_err());
         assert!(nearby.try_recv().is_err());
 
         let line = b"Player7 : hello";
-        map.nearby_chat(7, line);
+        map.nearby_chat(7, line, None, 0);
         assert_eq!(speaker.try_recv().unwrap(), wire::nearby_chat_echo(line));
         assert_eq!(nearby.try_recv().unwrap(), wire::nearby_chat(7, line));
         assert!(speaker.try_recv().is_err());
@@ -531,7 +659,7 @@ mod tests {
         map.refresh_visibility(0);
         packet(&speaker, 0x0080, 8, 2);
         packet(&nearby, 0x0080, 7, 2);
-        map.nearby_chat(7, line);
+        map.nearby_chat(7, line, None, 0);
         assert_eq!(speaker.try_recv().unwrap(), wire::nearby_chat_echo(line));
         assert!(nearby.try_recv().is_err());
     }
@@ -702,6 +830,7 @@ mod tests {
                     },
                     (1, 2),
                     4,
+                    false,
                     sender,
                 )
                 .unwrap();
