@@ -74,6 +74,14 @@ Codec and two-client TCP checks passed, including pre-load chat, spoof refusal, 
 
 [Issue #19](https://github.com/hanar3/rust-athena/issues/19) · [Rodecomp send path](https://github.com/rodecomp/rodecomp/blob/ce6d40783aa3a98043a232c28678ae32f9368dd5/Source/Client/Mode/GameMode.cpp#L2658) · [rAthena packet table](https://github.com/rathena/rathena/blob/226bd83d39584bc91b6bf133f40bce95aa1f178c/src/map/clif_packetdb.hpp#L497) · [rAthena chat replies](https://github.com/rathena/rathena/blob/226bd83d39584bc91b6bf133f40bce95aa1f178c/src/map/clif.cpp#L11511)
 
+## Same-map warp
+
+Rodecomp handles `ZC_NPCACK_MAPMOVE` (`0091`, 22 bytes) on the current map socket. The reply contains a 16-byte NUL-padded extended map name and two little-endian 16-bit tile coordinates. Sending `prontera.gat` for the current map invokes Rodecomp’s scene reload. Its initialization sends `007d` again, which the map owner uses to publish visibility from the new tile.
+
+An operator enables `@warp prontera <x> <y>` for one account through `ATHENA_WARP_ACCOUNT_ID`. The map owner checks the loaded speaker, configured account ID, and destination walkability. A successful warp clears pending steps and removes the actor from view during reload. The final tile is saved by the existing exit path even if the client disconnects before sending `007d`. This flow uses the existing map socket and requires no schema change. Codec and two-client TCP checks passed. Live Rodecomp verification is pending.
+
+[Issue #21](https://github.com/hanar3/rust-athena/issues/21) · [rAthena map move encoder](https://github.com/rathena/rathena/blob/226bd83d39584bc91b6bf133f40bce95aa1f178c/src/map/clif.cpp#L2155) · [Rodecomp map move handler](https://github.com/rodecomp/rodecomp/blob/ce6d40783aa3a98043a232c28678ae32f9368dd5/Source/Client/Mode/GameModePackets.cpp#L12527) · [Rodecomp reload confirmation](https://github.com/rodecomp/rodecomp/blob/ce6d40783aa3a98043a232c28678ae32f9368dd5/Source/Client/Mode/GameMode.cpp#L8078)
+
 ## Map quit
 
 | Exchange | Client request | Server reply | Behavior and evidence |

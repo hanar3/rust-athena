@@ -37,8 +37,13 @@ pub fn serve(db: Database, bind: SocketAddrV4) -> Result<()> {
     } else {
         println!("Movement disabled. Set ATHENA_MAP_CACHE to enable it.");
     }
+    let warp_account = match env::var("ATHENA_WARP_ACCOUNT_ID") {
+        Ok(value) => Some(value.parse::<std::num::NonZeroU32>()?.get()),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
     let started = Instant::now();
-    let sessions = MapSessions::start(started, terrain)?;
+    let sessions = MapSessions::start(started, terrain, warp_account)?;
     listener::serve(bind, Duration::from_secs(10), move |stream| {
         handle(&db, stream, started, &sessions)
     })
@@ -178,7 +183,7 @@ fn run_session(
         stream.set_read_timeout(Some(timeout))?;
         match wire::read_map_request(stream)? {
             wire::MapRequest::Loaded => {
-                if session.loaded()? {
+                if session.loaded()? && !loaded {
                     loaded = true;
                     println!(
                         "Character {} loaded {} at ({}, {})",

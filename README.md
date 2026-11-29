@@ -61,6 +61,8 @@ Build the current binary and start the map process with an rAthena renewal map c
 ATHENA_MAP_CACHE=/path/to/rathena/db/re/map_cache.dat target/debug/rust-athena map
 ```
 
+To enable same-map warp, look up your account ID in MariaDB with `SELECT id FROM users WHERE username = 'your_username';` and set `ATHENA_WARP_ACCOUNT_ID` for the map process. In Rodecomp, send `@warp prontera 161 191` in ordinary chat. The command requires a loaded terrain cache and a walkable destination.
+
 When the server logs `Loaded walkability for prontera.gat`, connect and select a character. Click a nearby open tile, let the character arrive, and click again. Each accepted move logs its start and destination. Movement is limited to a route of up to 14 tiles. Walls, out-of-bounds destinations, and clicks while a walk is active are ignored. After disconnecting, reconnect to resume at the last tile reached in Prontera. Characters without a usable saved position start at (156, 191).
 
 ## Configuration
@@ -73,6 +75,7 @@ When the server logs `Loaded walkability for prontera.gat`, connect and select a
 | `ATHENA_CHAR_BIND` | `127.0.0.1:6121` | Character |
 | `ATHENA_CHAR_ADVERTISE` | `127.0.0.1:6121` | Login reply sent to the client |
 | `ATHENA_MAP_CACHE` | Optional. Movement is disabled when unset. | Map |
+| `ATHENA_WARP_ACCOUNT_ID` | Optional. Numeric ID of the account allowed to warp. Unset disables the command. | Map |
 | `ATHENA_MAP_BIND` | `127.0.0.1:5121` | Map |
 | `ATHENA_MAP_ADVERTISE` | `127.0.0.1:5121` | Character reply sent to the client |
 | `ATHENA_CHAR_NAME` | `Rust Athena` | Login reply sent to the client |
