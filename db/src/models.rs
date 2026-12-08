@@ -20,6 +20,7 @@ pub struct Character {
     pub map_name: String,
     pub last_x: Option<u16>,
     pub last_y: Option<u16>,
+    pub is_gm: bool,
 }
 
 #[derive(Insertable)]
