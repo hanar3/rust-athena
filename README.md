@@ -1,6 +1,6 @@
 # Rust Athena
 
-A Rust server for the [Rodecomp client](https://github.com/rodecomp/rodecomp), using the client protocol for `PACKETVER=20260219`. Login, character, and map admission run as separate processes. Accounts and characters persist in MariaDB through the MySQL driver. The map process admits a transferred character and starts loading Prontera at a fixed spawn position.
+A Rust server for a certain MMORPG, using the client protocol for `PACKETVER=20260219`. Login, character, and map admission run as separate processes. Accounts and characters persist in MariaDB through the MySQL driver. The map process admits a transferred character and starts loading Prontera at a fixed spawn position.
 
 ## Local setup
 
